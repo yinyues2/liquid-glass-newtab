@@ -422,6 +422,52 @@ export function extractDominantColorFromImage(img) {
   }
 }
 
+let chromeGlobeSigPromise = null;
+
+function computeImageSignature16(img) {
+  try {
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 16;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, 16, 16);
+    ctx.drawImage(img, 0, 0, 16, 16);
+    const d = ctx.getImageData(0, 0, 16, 16).data;
+    let sig = '';
+    for (let i = 0; i < d.length; i += 8) {
+      sig += ((d[i] >> 4).toString(16)) + ((d[i + 1] >> 4).toString(16)) + ((d[i + 3] >> 4).toString(16));
+    }
+    return sig;
+  } catch {
+    return null;
+  }
+}
+
+function getChromeDefaultGlobeSignature() {
+  if (chromeGlobeSigPromise) return chromeGlobeSigPromise;
+  if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) {
+    chromeGlobeSigPromise = Promise.resolve(null);
+    return chromeGlobeSigPromise;
+  }
+  const probe = new URL(chrome.runtime.getURL('/_favicon/'));
+  probe.searchParams.set('pageUrl', 'https://__lg_chrome_default_probe__.invalid/');
+  probe.searchParams.set('size', '64');
+  chromeGlobeSigPromise = loadImgElement(probe.toString(), false, 2000).then(img => {
+    if (!img) return null;
+    return computeImageSignature16(img);
+  });
+  return chromeGlobeSigPromise;
+}
+
+export async function isChromeDefaultGlobeImage(img) {
+  if (!img || !img.naturalWidth) return false;
+  if (img.naturalWidth > 20 || img.naturalHeight > 20) return false;
+  const probeSig = await getChromeDefaultGlobeSignature();
+  if (!probeSig) return false;
+  const imgSig = computeImageSignature16(img);
+  return Boolean(imgSig && imgSig === probeSig);
+}
+
 function loadImgElement(src, crossOrigin = true, timeoutMs = 3500) {
   return new Promise((resolve) => {
     const img = new Image();
@@ -437,7 +483,7 @@ function loadImgElement(src, crossOrigin = true, timeoutMs = 3500) {
   });
 }
 
-async function loadImgUntainted(src, timeoutMs = 3000) {
+async function loadImgUntainted(src, timeoutMs = 2800) {
   if (!src) return null;
   const isRemote = /^https?:\/\//i.test(src) && !src.startsWith(location.origin);
   if (isRemote) {
@@ -447,7 +493,7 @@ async function loadImgUntainted(src, timeoutMs = 3000) {
       const resp = await fetch(src, { signal: ctrl.signal, credentials: 'omit' });
       if (resp.ok) {
         const blob = await resp.blob();
-        if (blob.size > 0 && (blob.type.startsWith('image/') || blob.type === '' || blob.type === 'application/octet-stream')) {
+        if (blob.size > 40 && !blob.type.includes('text/html') && !blob.type.includes('text/plain')) {
           const objUrl = URL.createObjectURL(blob);
           const img = await loadImgElement(objUrl, false, timeoutMs);
           URL.revokeObjectURL(objUrl);
@@ -457,18 +503,81 @@ async function loadImgUntainted(src, timeoutMs = 3000) {
     } catch {} finally {
       clearTimeout(timer);
     }
+    return null;
   }
-  return loadImgElement(src, true, timeoutMs);
+  return loadImgElement(src, !src.startsWith('chrome-extension://'), timeoutMs);
+}
+
+async function discoverHtmlFavicons(pageUrl, timeoutMs = 2600) {
+  if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) return [];
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    let originUrl = pageUrl;
+    try {
+      const u = new URL(pageUrl);
+      originUrl = u.origin + '/';
+    } catch {}
+    const resp = await fetch(pageUrl, { signal: ctrl.signal, credentials: 'omit', redirect: 'follow' });
+    if (!resp.ok) return [];
+    const ct = resp.headers.get('content-type') || '';
+    if (!ct.includes('html') && !ct.includes('xml')) return [];
+    const html = (await resp.text()).slice(0, 72000);
+    const baseHrefMatch = html.match(/<base[^>]+href=["']([^"']+)["']/i);
+    const baseUrl = baseHrefMatch ? new URL(baseHrefMatch[1], resp.url || originUrl).toString() : (resp.url || originUrl);
+
+    const found = [];
+    const linkRe = /<link\b[^>]*>/gi;
+    let m;
+    while ((m = linkRe.exec(html)) !== null) {
+      const tag = m[0];
+      const relM = tag.match(/\brel\s*=\s*["']([^"']+)["']/i);
+      const hrefM = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+      if (!relM || !hrefM) continue;
+      const rel = relM[1].toLowerCase();
+      if (!/\b(icon|shortcut icon|apple-touch-icon|apple-touch-icon-precomposed|fluid-icon|mask-icon)\b/.test(rel)) continue;
+      const rawHref = hrefM[1].trim();
+      if (!rawHref || rawHref.startsWith('javascript:')) continue;
+      let absUrl;
+      try {
+        absUrl = rawHref.startsWith('data:') ? rawHref : new URL(rawHref, baseUrl).toString();
+      } catch {
+        continue;
+      }
+      const sizesM = tag.match(/\bsizes\s*=\s*["'](\d+)x\d+["']/i);
+      const sizeNum = sizesM ? Number(sizesM[1]) : 0;
+      let score = sizeNum;
+      if (rel.includes('apple-touch-icon')) score += 120;
+      if (/\.svg(\?|$)/i.test(absUrl)) score += 90;
+      else if (/\.png(\?|$)/i.test(absUrl)) score += 50;
+      found.push({ url: absUrl, score });
+    }
+    found.sort((a, b) => b.score - a.score);
+    const dedup = [];
+    const seen = new Set();
+    for (const item of found) {
+      if (seen.has(item.url)) continue;
+      seen.add(item.url);
+      dedup.push(item.url);
+      if (dedup.length >= 4) break;
+    }
+    return dedup;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function imageToCompactDataUrl(img) {
   try {
     const c = document.createElement('canvas');
-    c.width = 64;
-    c.height = 64;
+    c.width = 48;
+    c.height = 48;
     const ctx = c.getContext('2d');
-    ctx.drawImage(img, 0, 0, 64, 64);
-    return c.toDataURL('image/png');
+    ctx.drawImage(img, 0, 0, 48, 48);
+    const webp = c.toDataURL('image/webp', 0.88);
+    return webp.startsWith('data:image/webp') ? webp : c.toDataURL('image/png');
   } catch {
     return null;
   }
@@ -482,43 +591,71 @@ export async function extractColorFromSrc(src) {
 }
 
 export async function resolveIconAndColorForUrl(pageUrl, localFallbackIcon = null) {
-  let host = '';
+  let parsedUrl;
   try {
-    host = new URL(pageUrl).hostname;
+    parsedUrl = new URL(pageUrl);
   } catch {
-    return { icon: localFallbackIcon || null, color: '#475569', mode: 'fallback' };
+    return { icon: localFallbackIcon || null, color: '#475569', mode: 'fallback', foundReal: false };
   }
+  const host = parsedUrl.hostname;
+  const origin = parsedUrl.origin;
+  const isPrivateHost = /^(localhost|127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/i.test(host);
 
-  const candidates = [];
-  if (localFallbackIcon) {
-    candidates.push({ src: localFallbackIcon, cacheAsDataUrl: false, minSize: 16 });
-  }
-  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
-    const fav = new URL(chrome.runtime.getURL('/_favicon/'));
-    fav.searchParams.set('pageUrl', pageUrl);
-    fav.searchParams.set('size', '64');
-    candidates.push({ src: fav.toString(), cacheAsDataUrl: false, minSize: 20 });
-  }
-  candidates.push({ src: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`, cacheAsDataUrl: true, minSize: 24 });
-  candidates.push({ src: `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`, cacheAsDataUrl: true, minSize: 16 });
-  candidates.push({ src: `https://${host}/favicon.ico`, cacheAsDataUrl: true, minSize: 16 });
-  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
-    const fav = new URL(chrome.runtime.getURL('/_favicon/'));
-    fav.searchParams.set('pageUrl', pageUrl);
-    fav.searchParams.set('size', '64');
-    candidates.push({ src: fav.toString(), cacheAsDataUrl: false, minSize: 1 });
-  }
+  let realSmallBackup = null;
 
-  for (const cand of candidates) {
-    const img = await loadImgUntainted(cand.src, 2200);
-    if (!img) continue;
-    if (Math.max(img.naturalWidth, img.naturalHeight) < (cand.minSize || 1)) continue;
+  const tryCandidate = async (src, { cacheAsDataUrl = true, minSize = 16, checkChromeGlobe = false, timeoutMs = 2400 } = {}) => {
+    const img = await loadImgUntainted(src, timeoutMs);
+    if (!img) return null;
+    if (checkChromeGlobe && await isChromeDefaultGlobeImage(img)) return null;
+    const dim = Math.max(img.naturalWidth, img.naturalHeight);
     const extracted = extractDominantColorFromImage(img);
-    const dataUrl = cand.cacheAsDataUrl ? imageToCompactDataUrl(img) : null;
-    const iconOut = dataUrl || cand.src;
-    if (extracted) {
-      return { icon: iconOut, color: extracted.hex, mode: extracted.mode };
+    if (!extracted) return null;
+    const dataUrl = cacheAsDataUrl ? imageToCompactDataUrl(img) : null;
+    const iconOut = dataUrl || src;
+    if (dim < minSize) {
+      if (!realSmallBackup) realSmallBackup = { icon: iconOut, color: extracted.hex, mode: extracted.mode, foundReal: true };
+      return null;
+    }
+    return { icon: iconOut, color: extracted.hex, mode: extracted.mode, foundReal: true };
+  };
+
+  if (localFallbackIcon) {
+    const r = await tryCandidate(localFallbackIcon, { cacheAsDataUrl: false, minSize: 16 });
+    if (r) return r;
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) {
+    const fav = new URL(chrome.runtime.getURL('/_favicon/'));
+    fav.searchParams.set('pageUrl', pageUrl);
+    fav.searchParams.set('size', '64');
+    const r = await tryCandidate(fav.toString(), { cacheAsDataUrl: false, minSize: 24, checkChromeGlobe: true, timeoutMs: 1800 });
+    if (r) return r;
+  }
+
+  const htmlIcons = await discoverHtmlFavicons(pageUrl, 2600);
+  for (const href of htmlIcons) {
+    const r = await tryCandidate(href, { cacheAsDataUrl: true, minSize: 16, timeoutMs: 2400 });
+    if (r) return r;
+  }
+
+  for (const rootPath of ['/apple-touch-icon.png', '/favicon.png', '/favicon.ico']) {
+    const r = await tryCandidate(origin + rootPath, { cacheAsDataUrl: true, minSize: 16, timeoutMs: 1800 });
+    if (r) return r;
+  }
+
+  if (!isPrivateHost) {
+    const mirrors = [
+      { url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`, minSize: 24 },
+      { url: `https://favicon.im/${encodeURIComponent(host)}?larger=true`, minSize: 20 },
+      { url: `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`, minSize: 16 },
+    ];
+    for (const m of mirrors) {
+      const r = await tryCandidate(m.url, { cacheAsDataUrl: true, minSize: m.minSize, timeoutMs: 2400 });
+      if (r) return r;
     }
   }
-  return { icon: localFallbackIcon || null, color: '#475569', mode: 'fallback' };
+
+  if (realSmallBackup) return realSmallBackup;
+
+  return { icon: localFallbackIcon || null, color: '#475569', mode: 'fallback', foundReal: false };
 }

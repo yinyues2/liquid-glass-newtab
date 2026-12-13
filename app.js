@@ -36,6 +36,7 @@ import {
   extractColorFromSrc,
   resolveIconAndColorForUrl,
   flattenChromeBookmarkTree,
+  isChromeDefaultGlobeImage,
 } from './smart-bookmark.js';
 
 const STORAGE_KEYS = {
@@ -1590,9 +1591,16 @@ function createBookmarkCardEl(bm, revealIndex = -1) {
     </span>
   `;
 
-  // Guaranteed real/vector icon fallback chain (never shows plain letters)
+  // Guaranteed real/vector icon fallback chain + live upgrade when Chrome /_favicon/ returns its default gray globe
   const imgEl = a.querySelector('.bm-favicon');
   const iconBox = a.querySelector('.bm-icon-box');
+  imgEl.addEventListener('load', async () => {
+    if (bm.icon || imgEl.dataset.fallbackStage === '2') return;
+    if (Date.now() - (bm.iconProbeAt || 0) < 86400000) return;
+    if (await isChromeDefaultGlobeImage(imgEl)) {
+      enqueueIconHydration(bm);
+    }
+  });
   imgEl.addEventListener('error', () => {
     if (imgEl.dataset.fallbackStage === '2') return;
     if (!imgEl.dataset.fallbackStage) {
@@ -1606,6 +1614,9 @@ function createBookmarkCardEl(bm, revealIndex = -1) {
     imgEl.dataset.fallbackStage = '2';
     iconBox.classList.add('is-custom-svg');
     imgEl.src = makeFallbackGlobeSvg(hex);
+    if (Date.now() - (bm.iconProbeAt || 0) >= 86400000) {
+      enqueueIconHydration(bm);
+    }
   });
 
   // Long-press (0.52s) pin/unpin to Frequent + Apple iOS Liquid Glass elastic press physics
@@ -2682,28 +2693,91 @@ async function importChromeBookmarkNodes(nodes, manualTrigger = false) {
   return added;
 }
 
+const iconHydrateQueue = [];
+const iconHydrateQueuedIds = new Set();
+let iconHydrateActive = 0;
+let persistDebounceTimer = 0;
+
+function schedulePersistBookmarks() {
+  clearTimeout(persistDebounceTimer);
+  persistDebounceTimer = setTimeout(() => persistBookmarks(), 450);
+}
+
+function applyHydratedIconToDom(bm) {
+  const safeId = CSS.escape ? CSS.escape(bm.id) : bm.id.replace(/"/g, '\\"');
+  document.querySelectorAll(`.bm-card[data-bm-id="${safeId}"]`).forEach(card => {
+    const img = card.querySelector('.bm-favicon');
+    const box = card.querySelector('.bm-icon-box');
+    if (img && bm.icon) {
+      img.dataset.fallbackStage = '';
+      img.src = bm.icon;
+      box?.classList.toggle('is-custom-svg', Boolean(bm.iconIsCustomSvg));
+    }
+    if (bm.color) {
+      card.style.setProperty('--bm-hex', bm.color);
+      card.style.setProperty('--bm-rgb', hexToRgb(bm.color));
+    }
+  });
+}
+
+function pumpIconHydrationQueue() {
+  while (iconHydrateActive < 4 && iconHydrateQueue.length > 0) {
+    const bm = iconHydrateQueue.shift();
+    iconHydrateActive++;
+    resolveIconAndColorForUrl(bm.url).then((res) => {
+      bm.iconProbeAt = Date.now();
+      if (res?.foundReal && res.icon) {
+        bm.icon = res.icon;
+        bm.iconIsCustomSvg = res.icon.startsWith('data:image/svg');
+        if (!bm.colorEdited && res.color) {
+          bm.color = res.color;
+        }
+        applyHydratedIconToDom(bm);
+      }
+      schedulePersistBookmarks();
+    }).catch(() => {
+      bm.iconProbeAt = Date.now();
+    }).finally(() => {
+      iconHydrateActive--;
+      iconHydrateQueuedIds.delete(bm.id);
+      pumpIconHydrationQueue();
+    });
+  }
+}
+
+function enqueueIconHydration(bm) {
+  if (!bm || !bm.url || iconHydrateQueuedIds.has(bm.id)) return;
+  iconHydrateQueuedIds.add(bm.id);
+  iconHydrateQueue.push(bm);
+  pumpIconHydrationQueue();
+}
+
 async function progressiveExtractColors(items) {
-  const batchSize = 8;
+  const batchSize = 6;
   let changed = 0;
   for (let i = 0; i < items.length; i += batchSize) {
     const slice = items.slice(i, i + batchSize);
     await Promise.all(slice.map(async (bm) => {
-      if (bm.colorEdited) return;
-      const src = bm.icon || getFaviconUrl(bm.url);
-      if (!src) return;
-      const res = await extractColorFromSrc(src);
-      if (res?.hex && res.hex.toUpperCase() !== (bm.color || '').toUpperCase()) {
-        bm.color = res.hex;
+      const res = await resolveIconAndColorForUrl(bm.url);
+      bm.iconProbeAt = Date.now();
+      if (res?.foundReal && res.icon) {
+        bm.icon = res.icon;
+        bm.iconIsCustomSvg = res.icon.startsWith('data:image/svg');
         changed++;
+      }
+      if (!bm.colorEdited && res?.color && res.color.toUpperCase() !== (bm.color || '').toUpperCase()) {
+        bm.color = res.color;
+        changed++;
+      }
+      if (res?.foundReal || res?.color) {
+        applyHydratedIconToDom(bm);
       }
     }));
     if (changed > 0) {
       persistBookmarks();
-      renderFrequent();
-      renderMainGrid(false);
       changed = 0;
     }
-    await new Promise(r => setTimeout(r, 30));
+    await new Promise(r => setTimeout(r, 35));
   }
 }
 
@@ -2831,28 +2905,52 @@ function setupChromeBookmarkSync() {
 }
 
 async function recalibrateAllBookmarkColors() {
-  showToast('正在用实时画布分析全部图标主题色…');
-  let updated = 0;
-  const targets = state.bookmarks.filter(b => !b.colorEdited);
-  const batchSize = 12;
+  showToast('正在补全缺失网站图标并重新分析主题色…', 3200);
+  let colorUpdated = 0;
+  let iconUpdated = 0;
+  const targets = [...state.bookmarks];
+  const batchSize = 6;
   for (let i = 0; i < targets.length; i += batchSize) {
     const slice = targets.slice(i, i + batchSize);
     await Promise.all(slice.map(async (bm) => {
+      bm.iconProbeAt = 0;
+      const needsRealIcon = !bm.icon || bm.iconIsCustomSvg || bm.icon.startsWith('data:image/svg');
+      if (needsRealIcon) {
+        const res = await resolveIconAndColorForUrl(bm.url);
+        if (res?.foundReal && res.icon) {
+          bm.icon = res.icon;
+          bm.iconIsCustomSvg = res.icon.startsWith('data:image/svg');
+          iconUpdated++;
+          if (!bm.colorEdited && res.color && res.color.toUpperCase() !== (bm.color || '').toUpperCase()) {
+            bm.color = res.color;
+            colorUpdated++;
+          }
+          applyHydratedIconToDom(bm);
+          return;
+        }
+      }
+      if (bm.colorEdited) return;
       const src = bm.icon || getFaviconUrl(bm.url);
       if (!src) return;
       const res = await extractColorFromSrc(src);
       if (res?.hex && res.hex.toUpperCase() !== (bm.color || '').toUpperCase()) {
         bm.color = res.hex;
-        updated++;
+        colorUpdated++;
+        applyHydratedIconToDom(bm);
       }
     }));
   }
-  if (updated > 0) {
+  if (iconUpdated > 0 || colorUpdated > 0) {
     persistBookmarks();
     renderFrequent();
-    renderMainGrid();
+    renderMainGrid(false);
   }
-  showToast(updated > 0 ? `已校准 ${updated} 个书签的图标主题色` : '全部图标主题色均已是最新准确配色');
+  showToast(
+    iconUpdated > 0 || colorUpdated > 0
+      ? `已补全 ${iconUpdated} 个真实图标 · 校准 ${colorUpdated} 个主题色`
+      : '全部图标与主题色均已是最新状态',
+    3200,
+  );
 }
 
 function persistBookmarks() {
