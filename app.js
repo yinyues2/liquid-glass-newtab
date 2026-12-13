@@ -65,31 +65,31 @@ const IDB_NAME = 'LiquidGlassNewTabWallpapers';
 const IDB_STORE = 'wallpapers';
 
 const DEFAULT_PREFS = {
-  frost: 28,           // 0 (Max Clear) .. 100 (Max Frosted/Tinted) — iOS 27 continuous slider
-  refraction: 84,      // 0 .. 110
-  dispersion: 20,      // 0 .. 50 (maps to 0.0 .. 5.0)
-  brandStrength: 55,   // 0 .. 100
-  wallpaperDim: 0,     // 0 .. 45 (default 0: pure unaltered custom wallpaper)
+  frost: 0,            // 0 (Max Clear) .. 100 (Max Frosted/Tinted) — crystal clear default
+  refraction: 0,       // 0 .. 110
+  dispersion: 50,      // 0 .. 50 (maps to 0.0 .. 5.0 prismatic edge)
+  brandStrength: 38,   // 0 .. 100
+  wallpaperDim: 0,     // 0 .. 45 (default 0: pure unaltered wallpaper)
   perfMode: 'balanced',// 'eco' | 'balanced' | 'ultra'
   tone: 'auto',        // 'auto' | 'light' | 'dark'
   density: 'normal',   // 'normal' | 'compact'
-  freqCount: 12,       // 8 | 12 | 16
+  freqCount: 12,       // 0 .. 36
   showCounts: true,
   sortCatByClicks: true,
   activeCat: 'ai',
-  activeWallpaperId: 'paper:mesh-gradient:default',
+  activeWallpaperId: 'paper:warp:default',
   shaderSpeed: 10,     // 2..20 -> 0.2x .. 2.0x
   videoPaused: false,
   ipadCursor: true,
   // iOS 27 Liquid Glass Clock prefs
   clockLayout: 'bar',       // 'bar' | 'hero'
-  clockMaterial: 'glass',   // 'glass' | 'solid'
-  clockStyle: 'classic',    // 'classic' | 'tall' | 'thin' | 'editorial'
-  clockWeight: 700,         // 200 .. 800
-  clockGlassOpacity: 76,    // 30 .. 100
-  zenClockScale: 100,       // 60 .. 180 (%)
+  clockMaterial: 'solid',   // 'glass' | 'solid'
+  clockStyle: 'thin',       // 'classic' | 'tall' | 'thin' | 'editorial'
+  clockWeight: 450,         // 200 .. 800
+  clockGlassOpacity: 100,   // 30 .. 100
+  zenClockScale: 95,        // 60 .. 180 (%)
   clock24h: true,
-  clockSeconds: false,
+  clockSeconds: true,
   // Smart bookmark auto-classification & Chrome star sync
   chromeSyncEnabled: true,
   llmEnabled: false,
