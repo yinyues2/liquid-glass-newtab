@@ -208,15 +208,17 @@ export function classifyBookmarkLocal(url, rawTitle = '', rawDesc = '', existing
     if (bm.isDemoStarter) continue;
     try {
       const bh = new URL(bm.url).hostname.toLowerCase();
-      if (bh === host || (root.length > 4 && getRootDomain(bh) === root && !/^(google|github|cloudflare|aliyun|tencent)\.com$/.test(root))) {
+      const sameHost = bh === host;
+      if (sameHost || (root.length > 4 && getRootDomain(bh) === root && !/^(google|github|cloudflare|aliyun|tencent)\.com$/.test(root))) {
+        const canReuseIcon = sameHost && bm.icon && !bm.iconIsCustomSvg && !String(bm.icon).includes('/_favicon/');
         return {
           cat: bm.cat,
           sub: bm.sub || folderHint || '常用',
           title: cleanBookmarkTitle(rawTitle, url),
           desc: rawDesc || bm.desc || `${host.replace(/^www\./, '')}`,
           reason: `匹配已有同站（${bm.title}）`,
-          matchedIcon: bm.icon || null,
-          matchedColor: bm.color || null,
+          matchedIcon: canReuseIcon ? bm.icon : null,
+          matchedColor: canReuseIcon ? (bm.color || null) : null,
         };
       }
     } catch {}
@@ -443,7 +445,7 @@ function computeImageSignature16(img) {
   }
 }
 
-function getChromeDefaultGlobeSignature() {
+function getChromeDefaultGlobeProbe() {
   if (chromeGlobeSigPromise) return chromeGlobeSigPromise;
   if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) {
     chromeGlobeSigPromise = Promise.resolve(null);
@@ -454,18 +456,37 @@ function getChromeDefaultGlobeSignature() {
   probe.searchParams.set('size', '64');
   chromeGlobeSigPromise = loadImgElement(probe.toString(), false, 2000).then(img => {
     if (!img) return null;
-    return computeImageSignature16(img);
+    const sig = computeImageSignature16(img);
+    return sig ? { sig, w: img.naturalWidth, h: img.naturalHeight } : null;
   });
   return chromeGlobeSigPromise;
 }
 
 export async function isChromeDefaultGlobeImage(img) {
   if (!img || !img.naturalWidth) return false;
-  if (img.naturalWidth > 20 || img.naturalHeight > 20) return false;
-  const probeSig = await getChromeDefaultGlobeSignature();
-  if (!probeSig) return false;
+  const probe = await getChromeDefaultGlobeProbe();
+  if (!probe || !probe.sig) return false;
+  if (img.naturalWidth > Math.max(probe.w, 64) || img.naturalHeight > Math.max(probe.h, 64)) return false;
   const imgSig = computeImageSignature16(img);
-  return Boolean(imgSig && imgSig === probeSig);
+  return Boolean(imgSig && imgSig === probe.sig);
+}
+
+function normalizeSvgMarkup(svgTxt) {
+  let out = String(svgTxt || '').trim();
+  if (!out.includes('<svg') || /<html\b/i.test(out)) return null;
+  if (!/<svg\b[^>]*\bxmlns\s*=/i.test(out)) {
+    out = out.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  out = out.replace(/<svg\b([^>]*)>/i, (full, attrs) => {
+    const hasPxW = /\bwidth\s*=\s*["']\s*\d+(?:\.\d+)?(?:px)?\s*["']/i.test(attrs);
+    const hasPxH = /\bheight\s*=\s*["']\s*\d+(?:\.\d+)?(?:px)?\s*["']/i.test(attrs);
+    if (hasPxW && hasPxH) return full;
+    const cleaned = attrs
+      .replace(/\s+\bwidth\s*=\s*["'][^"']*["']/ig, '')
+      .replace(/\s+\bheight\s*=\s*["'][^"']*["']/ig, '');
+    return `<svg width="64" height="64"${cleaned}>`;
+  });
+  return out;
 }
 
 function loadImgElement(src, crossOrigin = true, timeoutMs = 3500) {
@@ -483,22 +504,55 @@ function loadImgElement(src, crossOrigin = true, timeoutMs = 3500) {
   });
 }
 
-async function loadImgUntainted(src, timeoutMs = 2800) {
+async function loadImgUntainted(src, timeoutMs = 4500) {
   if (!src) return null;
-  const isRemote = /^https?:\/\//i.test(src) && !src.startsWith(location.origin);
-  if (isRemote) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  if (src.startsWith('data:image/svg+xml')) {
     try {
-      const resp = await fetch(src, { signal: ctrl.signal, credentials: 'omit' });
-      if (resp.ok) {
-        const blob = await resp.blob();
-        if (blob.size > 40 && !blob.type.includes('text/html') && !blob.type.includes('text/plain')) {
+      const comma = src.indexOf(',');
+      if (comma > 0) {
+        const meta = src.slice(0, comma).toLowerCase();
+        const payload = src.slice(comma + 1);
+        const rawSvg = meta.includes(';base64') ? atob(payload) : decodeURIComponent(payload);
+        const normalized = normalizeSvgMarkup(rawSvg);
+        if (normalized) {
+          const blob = new Blob([normalized], { type: 'image/svg+xml;charset=utf-8' });
           const objUrl = URL.createObjectURL(blob);
           const img = await loadImgElement(objUrl, false, timeoutMs);
           URL.revokeObjectURL(objUrl);
           if (img) return img;
         }
+      }
+    } catch {}
+    return loadImgElement(src, false, timeoutMs);
+  }
+  const isRemote = /^https?:\/\//i.test(src) && !src.startsWith(location.origin);
+  if (isRemote) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const resp = await fetch(src, { signal: ctrl.signal, credentials: 'omit', redirect: 'follow' });
+      if (resp.ok) {
+        if ((resp.headers.get('x-favicon-source') || '').toLowerCase() === 'default') {
+          return null;
+        }
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('text/html') || ct.includes('application/json') || ct.includes('text/plain')) {
+          return null;
+        }
+        let blob = await resp.blob();
+        if (blob.size < 40) return null;
+        const looksSvg = ct.includes('svg') || ct.includes('xml') || /\.svg(\?|$)/i.test(src);
+        if (looksSvg && blob.size < 256000) {
+          const rawTxt = await blob.text();
+          if (rawTxt.includes('font-style="italic">f</text>')) return null;
+          const normalized = normalizeSvgMarkup(rawTxt);
+          if (!normalized) return null;
+          blob = new Blob([normalized], { type: 'image/svg+xml;charset=utf-8' });
+        }
+        const objUrl = URL.createObjectURL(blob);
+        const img = await loadImgElement(objUrl, false, timeoutMs);
+        URL.revokeObjectURL(objUrl);
+        if (img) return img;
       }
     } catch {} finally {
       clearTimeout(timer);
@@ -508,65 +562,73 @@ async function loadImgUntainted(src, timeoutMs = 2800) {
   return loadImgElement(src, !src.startsWith('chrome-extension://'), timeoutMs);
 }
 
-async function discoverHtmlFavicons(pageUrl, timeoutMs = 2600) {
+async function discoverHtmlFavicons(pageUrl, timeoutMs = 4200) {
   if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) return [];
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let originUrl = pageUrl;
   try {
-    let originUrl = pageUrl;
-    try {
-      const u = new URL(pageUrl);
-      originUrl = u.origin + '/';
-    } catch {}
-    const resp = await fetch(pageUrl, { signal: ctrl.signal, credentials: 'omit', redirect: 'follow' });
-    if (!resp.ok) return [];
-    const ct = resp.headers.get('content-type') || '';
-    if (!ct.includes('html') && !ct.includes('xml')) return [];
-    const html = (await resp.text()).slice(0, 72000);
-    const baseHrefMatch = html.match(/<base[^>]+href=["']([^"']+)["']/i);
-    const baseUrl = baseHrefMatch ? new URL(baseHrefMatch[1], resp.url || originUrl).toString() : (resp.url || originUrl);
+    originUrl = new URL(pageUrl).origin + '/';
+  } catch {}
+  const urlsToTry = pageUrl === originUrl ? [pageUrl] : [pageUrl, originUrl];
+  const deadline = Date.now() + timeoutMs;
 
-    const found = [];
-    const linkRe = /<link\b[^>]*>/gi;
-    let m;
-    while ((m = linkRe.exec(html)) !== null) {
-      const tag = m[0];
-      const relM = tag.match(/\brel\s*=\s*["']([^"']+)["']/i);
-      const hrefM = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i);
-      if (!relM || !hrefM) continue;
-      const rel = relM[1].toLowerCase();
-      if (!/\b(icon|shortcut icon|apple-touch-icon|apple-touch-icon-precomposed|fluid-icon|mask-icon)\b/.test(rel)) continue;
-      const rawHref = hrefM[1].trim();
-      if (!rawHref || rawHref.startsWith('javascript:')) continue;
-      let absUrl;
-      try {
-        absUrl = rawHref.startsWith('data:') ? rawHref : new URL(rawHref, baseUrl).toString();
-      } catch {
-        continue;
+  for (let i = 0; i < urlsToTry.length; i++) {
+    const targetUrl = urlsToTry[i];
+    const remaining = deadline - Date.now();
+    if (remaining < 500) break;
+    const perTryTimeout = i === 0 && urlsToTry.length > 1 ? Math.min(2400, remaining) : remaining;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), perTryTimeout);
+    try {
+      const resp = await fetch(targetUrl, { signal: ctrl.signal, credentials: 'omit', redirect: 'follow' });
+      if (!resp.ok) continue;
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('html') && !ct.includes('xml')) continue;
+      const html = (await resp.text()).slice(0, 72000);
+      const baseHrefMatch = html.match(/<base[^>]+href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+      const baseHrefVal = baseHrefMatch ? (baseHrefMatch[1] || baseHrefMatch[2] || baseHrefMatch[3]) : '';
+      const baseUrl = baseHrefVal ? new URL(baseHrefVal, resp.url || originUrl).toString() : (resp.url || originUrl);
+
+      const found = [];
+      const linkRe = /<link\b[^>]*>/gi;
+      let m;
+      while ((m = linkRe.exec(html)) !== null) {
+        const tag = m[0];
+        const relM = tag.match(/\brel\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+        const hrefM = tag.match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+        if (!relM || !hrefM) continue;
+        const rel = (relM[1] || relM[2] || relM[3] || '').toLowerCase();
+        if (!/\b(icon|shortcut icon|apple-touch-icon|apple-touch-icon-precomposed|fluid-icon|mask-icon)\b/.test(rel)) continue;
+        const rawHref = (hrefM[1] || hrefM[2] || hrefM[3] || '').trim();
+        if (!rawHref || rawHref.startsWith('javascript:')) continue;
+        let absUrl;
+        try {
+          absUrl = rawHref.startsWith('data:') ? rawHref : new URL(rawHref, baseUrl).toString();
+        } catch {
+          continue;
+        }
+        const sizesM = tag.match(/\bsizes\s*=\s*(?:"(\d+)x\d+"|'(\d+)x\d+'|(\d+)x\d+)/i);
+        const sizeNum = sizesM ? Number(sizesM[1] || sizesM[2] || sizesM[3]) : 0;
+        let score = sizeNum;
+        if (rel.includes('apple-touch-icon')) score += 120;
+        if (/\.svg(\?|$)/i.test(absUrl) || absUrl.startsWith('data:image/svg')) score += 90;
+        else if (/\.png(\?|$)/i.test(absUrl)) score += 50;
+        found.push({ url: absUrl, score });
       }
-      const sizesM = tag.match(/\bsizes\s*=\s*["'](\d+)x\d+["']/i);
-      const sizeNum = sizesM ? Number(sizesM[1]) : 0;
-      let score = sizeNum;
-      if (rel.includes('apple-touch-icon')) score += 120;
-      if (/\.svg(\?|$)/i.test(absUrl)) score += 90;
-      else if (/\.png(\?|$)/i.test(absUrl)) score += 50;
-      found.push({ url: absUrl, score });
+      found.sort((a, b) => b.score - a.score);
+      const dedup = [];
+      const seen = new Set();
+      for (const item of found) {
+        if (seen.has(item.url)) continue;
+        seen.add(item.url);
+        dedup.push(item.url);
+        if (dedup.length >= 4) break;
+      }
+      if (dedup.length) return dedup;
+    } catch {} finally {
+      clearTimeout(timer);
     }
-    found.sort((a, b) => b.score - a.score);
-    const dedup = [];
-    const seen = new Set();
-    for (const item of found) {
-      if (seen.has(item.url)) continue;
-      seen.add(item.url);
-      dedup.push(item.url);
-      if (dedup.length >= 4) break;
-    }
-    return dedup;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
   }
+  return [];
 }
 
 function imageToCompactDataUrl(img) {
@@ -585,7 +647,7 @@ function imageToCompactDataUrl(img) {
 
 export async function extractColorFromSrc(src) {
   if (!src) return null;
-  const img = await loadImgUntainted(src, 2500);
+  const img = await loadImgUntainted(src, 3500);
   if (!img) return null;
   return extractDominantColorFromImage(img);
 }
@@ -603,7 +665,7 @@ export async function resolveIconAndColorForUrl(pageUrl, localFallbackIcon = nul
 
   let realSmallBackup = null;
 
-  const tryCandidate = async (src, { cacheAsDataUrl = true, minSize = 16, checkChromeGlobe = false, timeoutMs = 2400 } = {}) => {
+  const tryCandidate = async (src, { cacheAsDataUrl = true, minSize = 16, checkChromeGlobe = false, timeoutMs = 4500 } = {}) => {
     const img = await loadImgUntainted(src, timeoutMs);
     if (!img) return null;
     if (checkChromeGlobe && await isChromeDefaultGlobeImage(img)) return null;
@@ -628,30 +690,34 @@ export async function resolveIconAndColorForUrl(pageUrl, localFallbackIcon = nul
     const fav = new URL(chrome.runtime.getURL('/_favicon/'));
     fav.searchParams.set('pageUrl', pageUrl);
     fav.searchParams.set('size', '64');
-    const r = await tryCandidate(fav.toString(), { cacheAsDataUrl: false, minSize: 24, checkChromeGlobe: true, timeoutMs: 1800 });
+    const r = await tryCandidate(fav.toString(), { cacheAsDataUrl: true, minSize: 24, checkChromeGlobe: true, timeoutMs: 2000 });
     if (r) return r;
   }
 
-  const htmlIcons = await discoverHtmlFavicons(pageUrl, 2600);
+  const [htmlIcons, rootApple, rootSvg, rootPng, rootIco] = await Promise.all([
+    discoverHtmlFavicons(pageUrl, 4200),
+    tryCandidate(origin + '/apple-touch-icon.png', { cacheAsDataUrl: true, minSize: 16, timeoutMs: 4200 }),
+    tryCandidate(origin + '/favicon.svg', { cacheAsDataUrl: true, minSize: 16, timeoutMs: 4200 }),
+    tryCandidate(origin + '/favicon.png', { cacheAsDataUrl: true, minSize: 16, timeoutMs: 4200 }),
+    tryCandidate(origin + '/favicon.ico', { cacheAsDataUrl: true, minSize: 16, timeoutMs: 4200 }),
+  ]);
+
   for (const href of htmlIcons) {
-    const r = await tryCandidate(href, { cacheAsDataUrl: true, minSize: 16, timeoutMs: 2400 });
+    const r = await tryCandidate(href, { cacheAsDataUrl: true, minSize: 16, timeoutMs: 4500 });
     if (r) return r;
   }
-
-  for (const rootPath of ['/apple-touch-icon.png', '/favicon.png', '/favicon.ico']) {
-    const r = await tryCandidate(origin + rootPath, { cacheAsDataUrl: true, minSize: 16, timeoutMs: 1800 });
-    if (r) return r;
+  for (const rootHit of [rootApple, rootSvg, rootPng, rootIco]) {
+    if (rootHit) return rootHit;
   }
 
   if (!isPrivateHost) {
-    const mirrors = [
-      { url: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`, minSize: 24 },
-      { url: `https://favicon.im/${encodeURIComponent(host)}?larger=true`, minSize: 20 },
-      { url: `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`, minSize: 16 },
-    ];
-    for (const m of mirrors) {
-      const r = await tryCandidate(m.url, { cacheAsDataUrl: true, minSize: m.minSize, timeoutMs: 2400 });
-      if (r) return r;
+    const [s2, fim, ddg] = await Promise.all([
+      tryCandidate(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`, { cacheAsDataUrl: true, minSize: 24, timeoutMs: 4200 }),
+      tryCandidate(`https://favicon.im/${encodeURIComponent(host)}?larger=true`, { cacheAsDataUrl: true, minSize: 20, timeoutMs: 4200 }),
+      tryCandidate(`https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`, { cacheAsDataUrl: true, minSize: 16, timeoutMs: 4200 }),
+    ]);
+    for (const hit of [s2, fim, ddg]) {
+      if (hit) return hit;
     }
   }
 

@@ -50,7 +50,7 @@ const STORAGE_KEYS = {
   TOUR_DISMISSED: 'lg_newtab_tour_dismissed_v1',
 };
 
-const COLOR_CAL_VERSION = 'v3_chrome_canvas';
+const COLOR_CAL_VERSION = 'v5_real_icons_parallel';
 const CLOCK_STYLE_DEFAULT_WEIGHT = {
   classic: 700,
   tall: 750,
@@ -222,6 +222,10 @@ function saveJSON(key, val) {
   try {
     localStorage.setItem(key, JSON.stringify(val));
   } catch {}
+}
+
+function isFaviconProxyUrl(src) {
+  return !src || String(src).includes('/_favicon/');
 }
 
 function getFaviconUrl(pageUrl) {
@@ -1595,7 +1599,7 @@ function createBookmarkCardEl(bm, revealIndex = -1) {
   const imgEl = a.querySelector('.bm-favicon');
   const iconBox = a.querySelector('.bm-icon-box');
   imgEl.addEventListener('load', async () => {
-    if (bm.icon || imgEl.dataset.fallbackStage === '2') return;
+    if (!isFaviconProxyUrl(bm.icon) || imgEl.dataset.fallbackStage === '2') return;
     if (Date.now() - (bm.iconProbeAt || 0) < 86400000) return;
     if (await isChromeDefaultGlobeImage(imgEl)) {
       enqueueIconHydration(bm);
@@ -2914,7 +2918,7 @@ async function recalibrateAllBookmarkColors() {
     const slice = targets.slice(i, i + batchSize);
     await Promise.all(slice.map(async (bm) => {
       bm.iconProbeAt = 0;
-      const needsRealIcon = !bm.icon || bm.iconIsCustomSvg || bm.icon.startsWith('data:image/svg');
+      const needsRealIcon = isFaviconProxyUrl(bm.icon) || bm.iconIsCustomSvg || String(bm.icon).startsWith('data:image/svg');
       if (needsRealIcon) {
         const res = await resolveIconAndColorForUrl(bm.url);
         if (res?.foundReal && res.icon) {
@@ -3745,15 +3749,29 @@ async function boot() {
     const bundled = await resp.json();
     state.categories = bundled.categories;
     const savedOverride = loadJSON(STORAGE_KEYS.BOOKMARKS_OVERRIDE, null);
+    let didIconMigration = false;
     if (Array.isArray(savedOverride) && savedOverride.length) {
       const bundledById = new Map(bundled.bookmarks.map(b => [b.id, b]));
       const needsColorSync = localStorage.getItem(STORAGE_KEYS.COLOR_CAL_VER) !== COLOR_CAL_VERSION;
+      didIconMigration = needsColorSync;
       state.bookmarks = savedOverride.map(b => {
         const src = bundledById.get(b.id);
-        if (!src) return b;
-        const next = !b.icon ? { ...b, icon: src.icon, iconIsCustomSvg: src.iconIsCustomSvg } : { ...b };
-        if (needsColorSync && !b.colorEdited && src.color) {
-          next.color = src.color;
+        const next = { ...b };
+        if (needsColorSync) {
+          next.iconProbeAt = 0;
+          if (isFaviconProxyUrl(next.icon)) {
+            delete next.icon;
+            delete next.iconIsCustomSvg;
+          }
+        }
+        if (src) {
+          if (!next.icon) {
+            next.icon = src.icon;
+            next.iconIsCustomSvg = src.iconIsCustomSvg;
+          }
+          if (needsColorSync && !next.colorEdited && src.color) {
+            next.color = src.color;
+          }
         }
         return next;
       });
@@ -3809,6 +3827,13 @@ async function boot() {
 
     // Listen for newly starred Chrome bookmarks (strictly after initial watermark)
     setupChromeBookmarkSync();
+
+    // After an icon-engine upgrade, gently hydrate any bookmarks lacking a real cached icon in background
+    if (didIconMigration) {
+      for (const bm of state.bookmarks) {
+        if (isFaviconProxyUrl(bm.icon)) enqueueIconHydration(bm);
+      }
+    }
 
     // Final settled layout sync once fonts/layout settle
     requestAnimationFrame(() => {
