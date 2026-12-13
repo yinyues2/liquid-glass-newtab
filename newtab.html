@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>新标签页</title>
+  <link rel="icon" type="image/png" href="assets/icon-48.png" />
+  <style>
+    :root { color-scheme: dark; }
+    html { margin: 0; padding: 0; background-color: #111318; }
+    @media (prefers-color-scheme: light) {
+      :root { color-scheme: light; }
+      html { background-color: #E7EAF0; }
+    }
+    body { margin: 0; padding: 0; background: transparent; }
+    #lg-canvas { opacity: 0; }
+    #lg-canvas.is-ready { opacity: 1; }
+  </style>
+  <script src="early-paint.js"></script>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="tone-dark">
+  <!-- Full-Viewport Single-Context WebGL2 Apple Liquid Glass Canvas -->
+  <canvas id="lg-canvas" aria-hidden="true"></canvas>
+
+  <!-- Hidden offscreen WebGL2 Paper Shaders host (GPU-to-GPU live backdrop) -->
+  <div id="paper-shader-host" class="paper-shader-host" aria-hidden="true"></div>
+
+  <!-- Hidden live media container so Chromium keeps ticking video / GIF frames -->
+  <div id="live-media-host" class="live-media-host" aria-hidden="true"></div>
+
+  <!-- Drag & Drop Custom Wallpaper Overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-box">
+      <div class="drop-title">松开鼠标即可设为新标签页壁纸</div>
+      <div class="drop-sub">支持高清图片（PNG / JPG / WebP / GIF）或动态视频壁纸（MP4 / WebM），永久存于本机</div>
+    </div>
+  </div>
+
+  <!-- Main Foreground DOM (Transparent shells aligned 1:1 over WebGL2 Liquid Glass) -->
+  <div id="app" class="app-shell">
+
+    <!-- Optional Centered iOS 27 Liquid Glass Lock-Screen Hero Clock (also center stage in Zen Mode) -->
+    <section id="hero-clock-wrap" class="hero-clock-wrap hidden" aria-label="iOS 27 液态玻璃时钟">
+      <div class="hero-clock-inner">
+        <div id="hero-clock-date" class="hero-clock-date">12月13日 星期日</div>
+        <div id="hero-clock-time" class="hero-clock-time clock-face">00:00</div>
+        <div class="zen-exit-hint">单击空白或按 Esc 返回书签 · 鼠标中键切换全屏</div>
+      </div>
+
+      <!-- Subtle floating bottom hover bar inside Zen Mode (invisible until hovered or interacted) -->
+      <div id="zen-controls" class="zen-controls" aria-label="纯享模式快捷控制">
+        <button id="btn-zen-zoom-out" type="button" data-cursor="block" class="zen-ctrl-btn" title="缩小纯享时钟">−</button>
+        <button id="btn-zen-zoom-reset" type="button" data-cursor="block" class="zen-ctrl-val" title="恢复 100% 默认大小">100%</button>
+        <button id="btn-zen-zoom-in" type="button" data-cursor="block" class="zen-ctrl-btn" title="放大纯享时钟">+</button>
+        <span class="zen-ctrl-sep"></span>
+        <button id="btn-zen-random-wp" type="button" data-cursor="block" class="zen-ctrl-pill" title="随机切换动态/本地壁纸">换壁纸</button>
+        <button id="btn-zen-fullscreen" type="button" data-cursor="block" class="zen-ctrl-pill" title="切换全屏">全屏</button>
+        <button id="btn-zen-exit" type="button" data-cursor="block" class="zen-ctrl-pill primary" title="返回书签视图">返回</button>
+      </div>
+    </section>
+
+    <!-- Top Floating Liquid Glass Bar -->
+    <header class="top-bar" data-lg-shape="pill" data-lg-role="header">
+      <div class="top-left">
+        <div id="clock-time" class="clock-time clock-face">00:00</div>
+        <div id="top-clock-divider" class="top-divider"></div>
+        <div class="date-wrap">
+          <div id="clock-date" class="clock-date">加载中…</div>
+          <div id="stats-line" class="stats-line">自动高频排序</div>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <!-- Discreet Auxiliary Search (secondary, mouse-first flow stays uninterrupted) -->
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input id="aux-search" type="search" data-cursor="text" autocomplete="off" spellcheck="false" placeholder="找不到时搜一下…" />
+          <button id="search-clear" type="button" data-cursor="block" class="search-clear hidden" title="清空搜索">×</button>
+        </div>
+
+        <button id="btn-notes" type="button" data-cursor="block" class="icon-btn icon-btn-compact" title="液态玻璃轻便签（随手记录，自动保存在本机）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
+            <path d="M14 3v6h6" />
+            <path d="M8 13h8M8 17h5" />
+          </svg>
+          <span>便签</span>
+          <span id="notes-dot" class="notes-dot hidden" aria-hidden="true"></span>
+        </button>
+
+        <button id="btn-zen-mode" type="button" data-cursor="block" class="icon-btn icon-btn-compact" title="锁屏时钟纯享模式（单击空白处也可进入）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+          <span>纯享</span>
+        </button>
+
+        <button id="btn-fullscreen" type="button" data-cursor="block" class="icon-btn icon-btn-compact" title="切换全屏（鼠标中键点空白处也可全屏/退出）">
+          <svg id="icon-fs-enter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 9V5a1 1 0 0 1 1-1h4" />
+            <path d="M15 4h4a1 1 0 0 1 1 1v4" />
+            <path d="M20 15v4a1 1 0 0 1-1 1h-4" />
+            <path d="M9 20H5a1 1 0 0 1-1-1v-4" />
+          </svg>
+          <svg id="icon-fs-exit" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 4v4a1 1 0 0 1-1 1H4" />
+            <path d="M20 9h-4a1 1 0 0 1-1-1V4" />
+            <path d="M15 20v-4a1 1 0 0 1 1-1h4" />
+            <path d="M4 15h4a1 1 0 0 1 1 1v4" />
+          </svg>
+          <span id="label-fullscreen">全屏</span>
+        </button>
+
+        <button id="btn-wallpaper-quick" type="button" data-cursor="block" class="icon-btn" title="更换图片或动态视频壁纸（也可直接拖入）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="3" />
+            <circle cx="8.5" cy="9.5" r="1.5" />
+            <path d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 18" />
+          </svg>
+          <span>壁纸</span>
+        </button>
+
+        <button id="btn-settings" type="button" data-cursor="block" class="icon-btn" title="液态玻璃材质、动态壁纸与光标设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+            <circle cx="9" cy="7" r="2" fill="currentColor" />
+            <circle cx="15" cy="12" r="2" fill="currentColor" />
+            <circle cx="10" cy="17" r="2" fill="currentColor" />
+          </svg>
+          <span>调节</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Section 1: Auto-Frequent Dock (Automatically populated by left & middle clicks) -->
+    <section id="frequent-section" class="section-block">
+      <div class="section-head">
+        <div class="section-title-group">
+          <h2 class="section-title">常用高频</h2>
+          <span id="freq-hint" class="section-meta">自动统计左键/中键点击 · 长按卡片可置顶</span>
+        </div>
+      </div>
+      <div id="frequent-grid" class="card-grid card-grid-freq"></div>
+    </section>
+
+    <!-- Section 2: Mouse-First Category Bar + Sub-Category Pills + Bookmark Grid -->
+    <section class="section-block">
+      <div id="nav-controls" class="nav-controls">
+        <!-- Sliding WebGL2 Liquid Glass Category Bar -->
+        <nav id="category-bar" class="category-bar" data-lg-shape="pill" data-lg-role="nav-track" aria-label="书签大类">
+          <!-- Invisible tracker whose rect drives the Layer-1 WebGL2 Sliding Liquid Lens -->
+          <div id="cat-lens-tracker" class="cat-lens-tracker" aria-hidden="true"></div>
+          <div id="category-buttons" class="category-buttons"></div>
+        </nav>
+
+        <!-- Sub-Category Quick Pills -->
+        <div id="sub-bar" class="sub-bar" aria-label="子分类筛选"></div>
+      </div>
+
+      <!-- Search Active Banner (only visible when auxiliary search has text) -->
+      <div id="search-banner" class="search-banner hidden" data-lg-shape="pill" data-lg-role="banner">
+        <span id="search-summary">匹配 0 条书签</span>
+        <button id="btn-exit-search" type="button" data-cursor="block" class="pill-mini-btn">返回分类视图</button>
+      </div>
+
+      <!-- Main Bookmark Cards Grid -->
+      <div id="main-grid" class="card-grid"></div>
+    </section>
+
+  </div>
+
+  <!-- Floating iOS 27 Control Center Settings Glass Sheet (Transparent click-away, ZERO blur/dim veil!) -->
+  <div id="settings-backdrop" class="sheet-backdrop sheet-backdrop-clear"></div>
+  <aside id="settings-sheet" class="settings-sheet" aria-label="液态玻璃与书签设置" aria-hidden="true">
+    <div class="sheet-head">
+      <div>
+        <div class="sheet-title">外观与控制中心</div>
+        <div class="sheet-sub">实时预览无遮罩 · 可直接拖入图片或视频换壁纸</div>
+      </div>
+      <button id="btn-close-settings" type="button" data-cursor="block" class="close-btn" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="sheet-body">
+      <!-- Card 1: Built-in Paper Shaders Live Wallpapers (All 106 Official Presets, Real WebGL2 Thumbs) -->
+      <section class="ctrl-card">
+        <div class="ctrl-label-row">
+          <span class="ctrl-title">Paper Shaders 动态壁纸</span>
+          <div class="ctrl-head-actions">
+            <button id="btn-random-wallpaper" type="button" data-cursor="block" class="action-pill sm primary">随机一张</button>
+            <button id="btn-clear-wallpaper" type="button" data-cursor="block" class="action-pill sm">纯净无图底</button>
+          </div>
+        </div>
+
+        <div id="shader-group-tabs" class="filter-pills" role="tablist" aria-label="动态壁纸分类"></div>
+        <div id="shader-gallery" class="shader-gallery"></div>
+
+        <div id="video-ctrl-row" class="video-ctrl-row hidden">
+          <button id="btn-toggle-video" type="button" data-cursor="block" class="action-pill sm">暂停动态壁纸</button>
+          <span class="video-ctrl-hint">切后台自动暂停 · 零显卡占用</span>
+        </div>
+
+        <div id="shader-speed-row" class="ios-slider-item hidden">
+          <div class="ios-slider-head">
+            <span>动态流速</span>
+            <span id="val-shader-speed" class="slider-pill-val">1.0×</span>
+          </div>
+          <input id="slider-shader-speed" class="ios-range" type="range" min="2" max="20" value="10" />
+        </div>
+      </section>
+
+      <!-- Card 2: Local Custom Image / Video Wallpaper -->
+      <section class="ctrl-card">
+        <div class="ctrl-label-row">
+          <span class="ctrl-title">本地图片 / 视频壁纸</span>
+          <label class="action-pill primary sm" data-cursor="block">
+            + 导入图片 / 视频
+            <input id="wallpaper-file-input" type="file" accept="image/*,video/mp4,video/webm,video/quicktime" class="hidden" />
+          </label>
+        </div>
+        <div id="wallpaper-gallery" class="wp-gallery"></div>
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>壁纸压暗遮罩</span>
+            <span id="val-dim" class="slider-pill-val">0%</span>
+          </div>
+          <input id="slider-dim" class="ios-range" type="range" min="0" max="45" value="0" />
+        </div>
+      </section>
+
+      <!-- Card 3: iOS 27 Liquid Glass Clock Customization -->
+      <section class="ctrl-card">
+        <div class="ctrl-label-row">
+          <span class="ctrl-title">iOS 27 液态玻璃时钟</span>
+          <span class="ctrl-sub-tag">单击空白纯享</span>
+        </div>
+
+        <div class="seg-row">
+          <span>时钟布局</span>
+          <div class="seg-control" id="seg-clock-layout">
+            <button type="button" data-cursor="block" data-val="bar">顶栏紧凑</button>
+            <button type="button" data-cursor="block" data-val="hero">锁屏大时钟</button>
+          </div>
+        </div>
+
+        <div class="seg-row">
+          <span>数字材质</span>
+          <div class="seg-control" id="seg-clock-material">
+            <button type="button" data-cursor="block" data-val="glass">液态玻璃</button>
+            <button type="button" data-cursor="block" data-val="solid">纯色清晰</button>
+          </div>
+        </div>
+
+        <div class="clock-style-grid" id="clock-style-grid">
+          <button type="button" class="clock-style-card" data-cursor="block" data-cursor-strength="3" data-val="classic">
+            <span class="cs-sample cs-classic">09:41</span>
+            <span class="cs-label">圆润经典</span>
+          </button>
+          <button type="button" class="clock-style-card" data-cursor="block" data-cursor-strength="3" data-val="tall">
+            <span class="cs-sample cs-tall">09:41</span>
+            <span class="cs-label">修长拉伸</span>
+          </button>
+          <button type="button" class="clock-style-card" data-cursor="block" data-cursor-strength="3" data-val="thin">
+            <span class="cs-sample cs-thin">09:41</span>
+            <span class="cs-label">极简纤细</span>
+          </button>
+          <button type="button" class="clock-style-card" data-cursor="block" data-cursor-strength="3" data-val="editorial">
+            <span class="cs-sample cs-editorial">09:41</span>
+            <span class="cs-label">典雅衬线</span>
+          </button>
+        </div>
+
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>数字粗细</span>
+            <span id="val-clock-weight" class="slider-pill-val">700</span>
+          </div>
+          <input id="slider-clock-weight" class="ios-range" type="range" min="200" max="800" step="50" value="700" />
+        </div>
+
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>玻璃通透度</span>
+            <span id="val-clock-opacity" class="slider-pill-val">76%</span>
+          </div>
+          <input id="slider-clock-opacity" class="ios-range" type="range" min="30" max="100" value="76" />
+        </div>
+
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>纯享时钟缩放</span>
+            <span id="val-zen-scale" class="slider-pill-val">100%</span>
+          </div>
+          <input id="slider-zen-scale" class="ios-range" type="range" min="60" max="180" step="5" value="100" />
+        </div>
+
+        <div class="switch-divider"></div>
+
+        <label class="ios-switch-row">
+          <span class="ios-switch-text"><span>24 小时制</span></span>
+          <span class="ios-switch" data-cursor="block" data-cursor-strength="3">
+            <input id="chk-clock-24h" type="checkbox" checked />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="ios-switch-row">
+          <span class="ios-switch-text"><span>显示秒数</span></span>
+          <span class="ios-switch" data-cursor="block" data-cursor-strength="3">
+            <input id="chk-clock-seconds" type="checkbox" />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </span>
+        </label>
+      </section>
+
+      <!-- Card 4: Authentic iOS 27 Liquid Glass Optics -->
+      <section class="ctrl-card">
+        <div class="ctrl-label-row">
+          <span class="ctrl-title">液态玻璃光学材质</span>
+        </div>
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>晶透 ↔ 柔雾</span>
+            <span id="val-frost" class="slider-pill-val">28%</span>
+          </div>
+          <input id="slider-frost" class="ios-range" type="range" min="0" max="100" value="28" />
+        </div>
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>边缘折射强度</span>
+            <span id="val-refract" class="slider-pill-val">84</span>
+          </div>
+          <input id="slider-refract" class="ios-range" type="range" min="0" max="110" value="84" />
+        </div>
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>棱镜色散</span>
+            <span id="val-disp" class="slider-pill-val">2.0</span>
+          </div>
+          <input id="slider-disp" class="ios-range" type="range" min="0" max="50" value="20" />
+        </div>
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>单站品牌色卡</span>
+            <span id="val-brand" class="slider-pill-val">55%</span>
+          </div>
+          <input id="slider-brand" class="ios-range" type="range" min="0" max="100" value="55" />
+        </div>
+      </section>
+
+      <!-- Card 4: Display & Interaction -->
+      <section class="ctrl-card">
+        <div class="ctrl-label-row">
+          <span class="ctrl-title">显示与交互</span>
+        </div>
+        <div class="seg-row">
+          <span>性能档位</span>
+          <div class="seg-control" id="seg-perf">
+            <button type="button" data-cursor="block" data-val="eco">省电</button>
+            <button type="button" data-cursor="block" data-val="balanced">平衡</button>
+            <button type="button" data-cursor="block" data-val="ultra">极致</button>
+          </div>
+        </div>
+        <div class="seg-row">
+          <span>文字明暗</span>
+          <div class="seg-control" id="seg-tone">
+            <button type="button" data-cursor="block" data-val="auto">自动</button>
+            <button type="button" data-cursor="block" data-val="light">浅底</button>
+            <button type="button" data-cursor="block" data-val="dark">深底</button>
+          </div>
+        </div>
+        <div class="seg-row">
+          <span>卡片密度</span>
+          <div class="seg-control" id="seg-density">
+            <button type="button" data-cursor="block" data-val="normal">标准</button>
+            <button type="button" data-cursor="block" data-val="compact">紧凑</button>
+          </div>
+        </div>
+        <div class="ios-slider-item">
+          <div class="ios-slider-head">
+            <span>高频展示数量（0 为隐藏）</span>
+            <div class="stepper-control">
+              <button id="btn-freq-dec" type="button" data-cursor="block" data-cursor-strength="3" class="stepper-btn" title="减少">−</button>
+              <input id="input-freq-count" class="stepper-input" type="number" min="0" max="36" value="12" data-cursor="text" />
+              <button id="btn-freq-inc" type="button" data-cursor="block" data-cursor-strength="3" class="stepper-btn" title="增加">+</button>
+            </div>
+          </div>
+          <input id="slider-freq-count" class="ios-range" type="range" min="0" max="36" step="1" value="12" />
+          <div class="ctrl-inline-hint">长按任意书签卡片 0.5 秒可置顶或取消置顶到高频首位</div>
+        </div>
+
+        <div class="switch-divider"></div>
+
+        <label class="ios-switch-row">
+          <span class="ios-switch-text">
+            <span>iPadOS 磁吸灵动光标</span>
+            <small>悬停按钮自动包裹，卡片细描边跟随</small>
+          </span>
+          <span class="ios-switch" data-cursor="block" data-cursor-strength="3">
+            <input id="chk-ipad-cursor" type="checkbox" checked />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="ios-switch-row">
+          <span class="ios-switch-text">
+            <span>显示点击次数角标</span>
+          </span>
+          <span class="ios-switch" data-cursor="block" data-cursor-strength="3">
+            <input id="chk-show-counts" type="checkbox" checked />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="ios-switch-row">
+          <span class="ios-switch-text">
+            <span>分类内按点击次数自动靠前</span>
+          </span>
+          <span class="ios-switch" data-cursor="block" data-cursor-strength="3">
+            <input id="chk-sort-cat-clicks" type="checkbox" checked />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </span>
+        </label>
+      </section>
+
+      <!-- Card 6: Smart Bookmarks, Chrome Sync & Optional LLM -->
+      <section class="ctrl-card">
+        <div class="ctrl-label-row">
+          <span class="ctrl-title">智能收藏与自动归类</span>
+          <span class="ctrl-sub-tag">支持 Ctrl+V 粘贴网址</span>
+        </div>
+
+        <label class="ios-switch-row">
+          <span class="ios-switch-text">
+            <span>自动同步 Chrome 新星标收藏</span>
+            <small>新收藏网页自动分类、抓图标与提主题色</small>
+          </span>
+          <span class="ios-switch" data-cursor="block" data-cursor-strength="3">
+            <input id="chk-chrome-sync" type="checkbox" checked />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <div class="btn-grid">
+          <button id="btn-import-chrome-all" type="button" data-cursor="block" class="action-pill sm primary btn-span-2">一键导入 Chrome 全部书签</button>
+          <button id="btn-sync-chrome-now" type="button" data-cursor="block" class="action-pill sm">检查 Chrome 新收藏</button>
+          <button id="btn-recal-colors" type="button" data-cursor="block" class="action-pill sm">重算全部图标配色</button>
+        </div>
+
+        <div class="switch-divider"></div>
+
+        <label class="ios-switch-row">
+          <span class="ios-switch-text">
+            <span>LLM 大模型精准重命名与归类（可选）</span>
+            <small>不开启也支持本地秒级规则分类；密钥仅存本机</small>
+          </span>
+          <span class="ios-switch" data-cursor="block" data-cursor-strength="3">
+            <input id="chk-llm-enabled" type="checkbox" />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <div id="llm-config-fields" class="llm-config-fields hidden">
+          <label class="field">
+            <span>API Base URL（OpenAI 兼容，如 DeepSeek / OpenRouter）</span>
+            <input id="llm-base-url" type="url" data-cursor="text" placeholder="https://api.deepseek.com/v1" />
+          </label>
+          <label class="field">
+            <span>API Key（仅保存在本机浏览器）</span>
+            <input id="llm-api-key" type="password" data-cursor="text" autocomplete="off" placeholder="sk-..." />
+          </label>
+          <div class="field-2col">
+            <label class="field">
+              <span>模型名称</span>
+              <input id="llm-model" type="text" data-cursor="text" placeholder="deepseek-chat / gpt-4o-mini" />
+            </label>
+            <div class="field llm-test-wrap">
+              <span>&nbsp;</span>
+              <button id="btn-test-llm" type="button" data-cursor="block" class="action-pill">测试连通</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Card 7: Bookmarks & Data Management -->
+      <section class="ctrl-card">
+        <div class="ctrl-label-row">
+          <span class="ctrl-title">书签与数据</span>
+          <span class="ctrl-sub-tag">右键卡片可编辑</span>
+        </div>
+        <div class="btn-grid">
+          <button id="btn-add-bm" type="button" data-cursor="block" class="action-pill primary">+ 新增书签</button>
+          <button id="btn-replay-tour" type="button" data-cursor="block" class="action-pill">重看新手教程</button>
+          <button id="btn-export-data" type="button" data-cursor="block" class="action-pill">导出备份 JSON</button>
+          <label class="action-pill" data-cursor="block">
+            导入备份 JSON
+            <input id="import-json-input" type="file" accept="application/json" class="hidden" />
+          </label>
+          <button id="btn-reset-clicks" type="button" data-cursor="block" class="action-pill danger btn-span-2">重置点击统计</button>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Right-Click Context Menu for Bookmark Cards -->
+  <div id="ctx-menu" class="ctx-menu" role="menu" aria-hidden="true">
+    <button type="button" data-cursor="block" data-act="open-tab">新标签页打开</button>
+    <button id="ctx-pin-btn" type="button" data-cursor="block" data-act="pin">置顶到常用高频</button>
+    <button type="button" data-cursor="block" data-act="edit">编辑名称 / 分类 / 配色</button>
+    <button type="button" data-cursor="block" data-act="copy">复制网址</button>
+    <button type="button" data-cursor="block" data-act="zero">清零此站点击次数</button>
+    <button type="button" data-cursor="block" data-act="delete" class="danger-item">删除此书签</button>
+  </div>
+
+  <!-- Floating Liquid Glass Quick Scratchpad Modal -->
+  <div id="notes-backdrop" class="sheet-backdrop sheet-backdrop-clear"></div>
+  <aside id="notes-modal" class="notes-modal" aria-label="液态玻璃轻便签" aria-hidden="true">
+    <div class="sheet-head">
+      <div>
+        <div class="sheet-title">液态玻璃轻便签</div>
+        <div id="notes-meta" class="sheet-sub">输入即自动保存在本机 · 0 字</div>
+      </div>
+      <button id="btn-close-notes" type="button" data-cursor="block" class="close-btn" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+    <div class="notes-body">
+      <textarea id="notes-textarea" class="notes-textarea" data-cursor="text" spellcheck="false" placeholder="随手记一条临时命令、AI 提示词、追番进度或待看链接…"></textarea>
+      <div class="notes-footer">
+        <button id="btn-clear-notes" type="button" data-cursor="block" class="action-pill sm danger">清空</button>
+        <button id="btn-copy-notes" type="button" data-cursor="block" class="action-pill sm primary">复制全部</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Step-by-Step Interactive Spotlight Onboarding Tour -->
+  <div id="tour-overlay" class="tour-overlay" aria-hidden="true">
+    <div id="tour-spotlight" class="tour-spotlight"></div>
+    <div id="tour-card" class="tour-card" role="dialog" aria-modal="true" aria-label="新手功能引导">
+      <div class="tour-head">
+        <span id="tour-step-badge" class="tour-step-badge">1 / 6</span>
+        <button id="btn-tour-close" type="button" data-cursor="block" class="close-btn" title="关闭引导">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      <div id="tour-title" class="tour-title">欢迎使用 iOS 27 液态玻璃新标签页</div>
+      <div id="tour-desc" class="tour-desc"></div>
+      <div id="tour-tip" class="tour-tip"></div>
+      <div class="tour-dots" id="tour-dots"></div>
+      <div class="tour-foot tour-foot-end">
+        <span class="tour-once-note">仅首次自动提示 · 设置里可随时重看</span>
+        <div class="tour-actions">
+          <button id="btn-tour-prev" type="button" data-cursor="block" class="action-pill sm">上一步</button>
+          <button id="btn-tour-next" type="button" data-cursor="block" class="action-pill sm primary">下一步</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Bookmark Modal -->
+  <div id="edit-backdrop" class="sheet-backdrop"></div>
+  <div id="edit-modal" class="edit-modal" aria-hidden="true">
+    <div class="sheet-head">
+      <div id="edit-modal-title" class="sheet-title">编辑书签</div>
+      <button id="btn-close-edit" type="button" data-cursor="block" class="close-btn" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </div>
+    <form id="edit-form" class="edit-form">
+      <input type="hidden" id="edit-id" />
+      <input type="hidden" id="edit-icon-val" />
+
+      <!-- Live Smart Icon + Auto-Color + Auto-Classify Preview Strip -->
+      <div class="edit-preview-strip" id="edit-preview-strip">
+        <label class="edit-icon-pick" data-cursor="block" data-cursor-strength="3" title="点击可上传自定义图标（PNG / SVG / WebP）">
+          <img id="edit-icon-preview" class="edit-icon-preview" alt="" />
+          <span class="edit-icon-overlay">换图</span>
+          <input id="edit-icon-file" type="file" accept="image/*" class="hidden" />
+        </label>
+        <div class="edit-preview-meta">
+          <div id="edit-smart-status" class="edit-smart-status">输入网址后将自动抓取图标、提取主题色并智能归类</div>
+          <div class="edit-smart-actions">
+            <button id="btn-reextract-color" type="button" data-cursor="block" class="action-pill sm">自动抓图标与取色</button>
+            <button id="btn-llm-classify" type="button" data-cursor="block" class="action-pill sm primary">智能识别归类</button>
+          </div>
+        </div>
+      </div>
+
+      <label class="field">
+        <span>网址 URL</span>
+        <input id="edit-url" type="url" data-cursor="text" required placeholder="粘贴 https://... 自动识别" />
+      </label>
+      <label class="field">
+        <span>显示名称</span>
+        <input id="edit-title" type="text" data-cursor="text" required maxlength="36" placeholder="简洁清晰的名称（可自动生成）" />
+      </label>
+      <label class="field">
+        <span>一句话用途</span>
+        <input id="edit-desc" type="text" data-cursor="text" maxlength="40" placeholder="可选，帮助一眼识别" />
+      </label>
+      <div class="field-2col">
+        <label class="field">
+          <span>所属大类</span>
+          <select id="edit-cat"></select>
+        </label>
+        <label class="field">
+          <span>子分类标签</span>
+          <input id="edit-sub" type="text" data-cursor="text" maxlength="16" placeholder="如：主力对话" />
+        </label>
+      </div>
+      <label class="field">
+        <span>卡片专属配色</span>
+        <div class="color-row">
+          <input id="edit-color" type="color" value="#6366F1" />
+          <input id="edit-color-hex" type="text" data-cursor="text" value="#6366F1" maxlength="7" />
+        </div>
+      </label>
+      <div class="modal-actions">
+        <button id="btn-cancel-edit" type="button" data-cursor="block" class="action-pill">取消</button>
+        <button type="submit" data-cursor="block" class="action-pill primary">保存</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Subtle Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

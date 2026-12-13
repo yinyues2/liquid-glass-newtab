@@ -1,0 +1,180 @@
+{
+  "categories": [
+    { "id": "ai",    "name": "AI 与大模型", "accent": "#8B5CF6" },
+    { "id": "dev",   "name": "开发与开源",  "accent": "#3B82F6" },
+    { "id": "cloud", "name": "云服与网络",  "accent": "#10B981" },
+    { "id": "media", "name": "影音与社区",  "accent": "#F43F5E" },
+    { "id": "tools", "name": "效率与工具",  "accent": "#F59E0B" },
+    { "id": "other", "name": "常用与其他",  "accent": "#06B6D4" }
+  ],
+  "bookmarks": [
+    {
+      "id": "demo_github",
+      "cat": "dev",
+      "sub": "开源社区",
+      "title": "GitHub",
+      "desc": "全球开源代码托管与协作平台",
+      "url": "https://github.com/",
+      "color": "#475569",
+      "icon": "assets/site-icons/github.com.ico",
+      "starterRank": 1,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_nodeseek",
+      "cat": "cloud",
+      "sub": "节点与社区",
+      "title": "NodeSeek",
+      "desc": "主机玩家与网络技术交流社区",
+      "url": "https://www.nodeseek.com/",
+      "color": "#0EA5E9",
+      "icon": "assets/site-icons/www.nodeseek.com.png",
+      "starterRank": 2,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_cloudflare",
+      "cat": "cloud",
+      "sub": "云厂商与域名",
+      "title": "Cloudflare",
+      "desc": "全球 CDN、DNS 与边缘计算面板",
+      "url": "https://dash.cloudflare.com/",
+      "color": "#F38020",
+      "icon": "assets/site-icons/dash.cloudflare.com.png",
+      "starterRank": 3,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_chatgpt",
+      "cat": "ai",
+      "sub": "主力对话",
+      "title": "ChatGPT",
+      "desc": "OpenAI 智能对话与写作助手",
+      "url": "https://chatgpt.com/",
+      "color": "#10A37F",
+      "icon": "assets/site-icons/chatgpt.com.png",
+      "starterRank": 4,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_claude",
+      "cat": "ai",
+      "sub": "主力对话",
+      "title": "Claude",
+      "desc": "Anthropic 长文本分析与编程助手",
+      "url": "https://claude.ai/",
+      "color": "#D97757",
+      "icon": "assets/site-icons/claude.ai.png",
+      "starterRank": 5,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_gemini",
+      "cat": "ai",
+      "sub": "主力对话",
+      "title": "Gemini",
+      "desc": "Google 多模态人工智能助手",
+      "url": "https://gemini.google.com/",
+      "color": "#4285F4",
+      "icon": "assets/site-icons/gemini.google.com.png",
+      "starterRank": 6,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_deepseek",
+      "cat": "ai",
+      "sub": "主力对话",
+      "title": "DeepSeek",
+      "desc": "深度推理大模型对话平台",
+      "url": "https://chat.deepseek.com/",
+      "color": "#536EF2",
+      "icon": "assets/site-icons/chat.deepseek.com.png",
+      "starterRank": 7,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_grok",
+      "cat": "ai",
+      "sub": "主力对话",
+      "title": "Grok",
+      "desc": "xAI 实时搜索与对话助手",
+      "url": "https://grok.com/",
+      "color": "#475569",
+      "icon": "assets/site-icons/grok.com.png",
+      "starterRank": 8,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_openrouter",
+      "cat": "ai",
+      "sub": "API 与模型",
+      "title": "OpenRouter",
+      "desc": "统一多模型 API 聚合与路由",
+      "url": "https://openrouter.ai/",
+      "color": "#6366F1",
+      "icon": "assets/site-icons/openrouter.ai.png",
+      "starterRank": 9,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_youtube",
+      "cat": "media",
+      "sub": "视频与音乐",
+      "title": "YouTube",
+      "desc": "全球视频订阅与科技教程",
+      "url": "https://www.youtube.com/",
+      "color": "#FF0000",
+      "icon": "assets/site-icons/www.youtube.com.png",
+      "starterRank": 10,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_bilibili",
+      "cat": "media",
+      "sub": "视频与音乐",
+      "title": "哔哩哔哩",
+      "desc": "番剧、科技与 UP 主视频社区",
+      "url": "https://www.bilibili.com/",
+      "color": "#0BA3D6",
+      "icon": "assets/site-icons/www.bilibili.com.ico",
+      "starterRank": 11,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_x",
+      "cat": "media",
+      "sub": "资讯与社交",
+      "title": "X (Twitter)",
+      "desc": "全球实时热点与开发者动态",
+      "url": "https://x.com/",
+      "color": "#475569",
+      "icon": "assets/site-icons/x.com.png",
+      "starterRank": 12,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_telegram",
+      "cat": "media",
+      "sub": "即时通讯",
+      "title": "Telegram Web",
+      "desc": "加密即时通讯与频道订阅",
+      "url": "https://web.telegram.org/",
+      "color": "#26A5E4",
+      "icon": "assets/site-icons/web.telegram.org.png",
+      "starterRank": 13,
+      "isDemoStarter": true
+    },
+    {
+      "id": "demo_ytmusic",
+      "cat": "media",
+      "sub": "视频与音乐",
+      "title": "YouTube Music",
+      "desc": "在线流媒体音乐播放器",
+      "url": "https://music.youtube.com/",
+      "color": "#FF0000",
+      "icon": "assets/site-icons/music.youtube.com.png",
+      "starterRank": 14,
+      "isDemoStarter": true
+    }
+  ]
+}

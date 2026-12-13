@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Liquid Glass New Tab — iOS 27 液态玻璃新标签页",
+  "version": "1.0.0",
+  "description": "开源 WebGL2 真折射 iOS 27 液态玻璃 Chrome 新标签页：106 款 Paper Shaders 动态壁纸、自动同步你的 Chrome 书签与主题色、可定制锁屏纯享时钟与零空载高性能渲染。",
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  },
+  "permissions": [
+    "favicon",
+    "bookmarks"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "icons": {
+    "48": "assets/icon-48.png",
+    "128": "assets/icon-128.png"
+  }
+}
