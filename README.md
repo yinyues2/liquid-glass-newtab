@@ -2,7 +2,7 @@
 
 一款基于 **真实 WebGL2 光学折射引擎** 打造的开源 Chrome（Manifest V3）新标签页扩展：无需后端、100% 本地离线运行，首次安装自动读取并智能归类你的 Chrome 书签，支持 106 款实时动态 Shader 壁纸、本地图片/GIF/MP4 视频壁纸、iOS 27 锁屏纯享时钟与零空载高性能渲染。
 
-![主界面预览](docs/preview-main.png)
+![主界面预览](docs/showcase-main.png)
 
 ## ✨ 核心特性
 
@@ -21,7 +21,7 @@
 
 | 零遮罩控制中心与 106 款动态壁纸 | 单击空白进入 iOS 27 锁屏纯享模式 |
 | :---: | :---: |
-| ![设置控制中心](docs/preview-settings.png) | ![纯享锁屏时钟](docs/preview-zen.png) |
+| ![设置控制中心](docs/showcase-settings.png) | ![纯享锁屏时钟](docs/showcase-zen.png) |
 
 ## ⚡ 性能与防闪白优化
 
