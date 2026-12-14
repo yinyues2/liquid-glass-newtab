@@ -29,9 +29,15 @@ import {
   resetCursor,
 } from './vendor/ipad-cursor/index.js';
 import {
+  EXPIRED_CATEGORY_ID,
+  EXPIRED_CATEGORY_DEF,
   cleanBookmarkTitle,
   classifyBookmarkLocal,
   classifyBookmarkWithLLM,
+  normalizeUrlForDedup,
+  dedupeBookmarkItems,
+  detectPossiblyExpiredBookmark,
+  probeBookmarkHealth,
   extractDominantColorFromImage,
   extractColorFromSrc,
   resolveIconAndColorForUrl,
@@ -43,6 +49,7 @@ const STORAGE_KEYS = {
   PREFS: 'lg_newtab_prefs_v1',
   CLICKS: 'lg_newtab_clicks_v1',
   BOOKMARKS_OVERRIDE: 'lg_newtab_bookmarks_v1',
+  CATEGORIES_OVERRIDE: 'lg_newtab_categories_v1',
   COLOR_CAL_VER: 'lg_newtab_color_cal_ver',
   CHROME_SYNC_AT: 'lg_newtab_chrome_sync_at_v1',
   BOOT_BG: 'lg_newtab_boot_bg_v1',
@@ -1523,7 +1530,7 @@ function togglePinBookmark(bmId) {
 function getFrequentBookmarks() {
   const limit = Number(state.prefs.freqCount ?? 12);
   if (limit <= 0) return [];
-  const sorted = [...state.bookmarks].sort((a, b) => {
+  const sorted = state.bookmarks.filter(b => b.pinned || b.cat !== EXPIRED_CATEGORY_ID).sort((a, b) => {
     const pa = a.pinned ? 1 : 0;
     const pb = b.pinned ? 1 : 0;
     if (pb !== pa) return pb - pa;
@@ -1747,12 +1754,51 @@ function renderFrequent() {
   requestGlassSync();
 }
 
+function ensureCategoriesWithExpired(rawList, fallbackList = []) {
+  const src = Array.isArray(rawList) && rawList.length ? rawList : fallbackList;
+  const cleaned = [];
+  const seen = new Set();
+  for (const item of src) {
+    if (!item || !item.id || !item.name) continue;
+    const id = String(item.id).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    cleaned.push({
+      id,
+      name: String(item.name).trim(),
+      accent: /^#[0-9a-fA-F]{6}$/.test(item.accent || '') ? item.accent : '#6366F1',
+      ...(item.optional || id === EXPIRED_CATEGORY_ID ? { optional: true } : {}),
+    });
+  }
+  if (!seen.has(EXPIRED_CATEGORY_ID)) {
+    cleaned.push({ ...EXPIRED_CATEGORY_DEF });
+  }
+  return cleaned;
+}
+
+function getVisibleCategories(counts = null) {
+  const map = counts || (() => {
+    const c = {};
+    for (const b of state.bookmarks) c[b.cat] = (c[b.cat] || 0) + 1;
+    return c;
+  })();
+  return state.categories.filter(c => !c.optional || (map[c.id] || 0) > 0);
+}
+
 function renderCategoryBar(animateLens = false) {
   const wrap = document.getElementById('category-buttons');
   const counts = {};
   for (const b of state.bookmarks) counts[b.cat] = (counts[b.cat] || 0) + 1;
+  const visibleCats = getVisibleCategories(counts);
 
-  wrap.innerHTML = state.categories.map(c => {
+  if (visibleCats.length && !visibleCats.some(c => c.id === state.prefs.activeCat)) {
+    const fallback = visibleCats.find(c => (counts[c.id] || 0) > 0) || visibleCats[0];
+    state.prefs.activeCat = fallback.id;
+    state.activeSub = '全部';
+    saveJSON(STORAGE_KEYS.PREFS, state.prefs);
+  }
+
+  wrap.innerHTML = visibleCats.map(c => {
     const active = c.id === state.prefs.activeCat;
     return `
       <button type="button" class="cat-btn ${active ? 'active' : ''}" data-cat="${c.id}" data-cursor="block" data-cursor-strength="5">
@@ -2261,12 +2307,7 @@ function getCategoryName(catId) {
 }
 
 function normalizeUrlForCompare(raw) {
-  try {
-    const u = new URL(raw);
-    return (u.origin + u.pathname).replace(/\/+$/, '').toLowerCase() + u.search;
-  } catch {
-    return String(raw || '').trim().toLowerCase();
-  }
+  return normalizeUrlForDedup(raw);
 }
 
 function setEditModalColor(hex) {
@@ -2664,13 +2705,14 @@ async function importChromeBookmarkNodes(nodes, manualTrigger = false) {
     const { icon, color } = await resolveIconAndColorForUrl(node.url, classified.matchedIcon || null);
     const bm = {
       id: `bm_chrome_${node.id || Date.now()}_${added}`,
-      cat: classified.cat,
+      cat: state.categories.some(c => c.id === classified.cat) ? classified.cat : 'other',
       sub: classified.sub || '常用',
       title: classified.title || cleanBookmarkTitle(node.title, node.url),
       desc: classified.desc || '',
       url: node.url,
       color: color || '#475569',
       ...(icon ? { icon } : {}),
+      ...(node.folder ? { sourceFolder: node.folder } : {}),
       starterRank: null,
       addedFromChrome: true,
     };
@@ -2793,14 +2835,9 @@ async function importAllChromeBookmarks({ replaceExisting = false, silentIfEmpty
   try {
     const tree = await chrome.bookmarks.getTree();
     const flat = flattenChromeBookmarkTree(tree);
-    const seen = new Set();
-    const unique = [];
-    for (const item of flat) {
-      const norm = normalizeUrlForCompare(item.url);
-      if (seen.has(norm)) continue;
-      seen.add(norm);
-      unique.push(item);
-    }
+    const { kept: unique, removed: dupRemoved } = dedupeBookmarkItems(flat, {
+      getUrl: (item) => item.url,
+    });
     if (!unique.length) {
       if (!silentIfEmpty) showToast('当前 Chrome 书签栏为空，已保留默认示例站点');
       return 0;
@@ -2809,7 +2846,9 @@ async function importAllChromeBookmarks({ replaceExisting = false, silentIfEmpty
     const baseList = replaceExisting ? [] : state.bookmarks.filter(b => !b.isDemoStarter);
     const existingSet = new Set(baseList.map(b => normalizeUrlForCompare(b.url)));
     const imported = [];
+    const validCatIds = new Set(state.categories.map(c => c.id));
     const catAccentMap = new Map(state.categories.map(c => [c.id, c.accent || '#6366F1']));
+    let expiredCount = 0;
 
     for (let i = 0; i < unique.length; i++) {
       const item = unique[i];
@@ -2817,14 +2856,18 @@ async function importAllChromeBookmarks({ replaceExisting = false, silentIfEmpty
       if (existingSet.has(norm)) continue;
       existingSet.add(norm);
       const classified = classifyBookmarkLocal(item.url, item.title, '', baseList, item.folder);
+      const resolvedCat = validCatIds.has(classified.cat) ? classified.cat : 'other';
+      if (resolvedCat === EXPIRED_CATEGORY_ID) expiredCount++;
       imported.push({
         id: `bm_imp_${item.id || i}_${Date.now()}`,
-        cat: classified.cat,
+        cat: resolvedCat,
         sub: classified.sub || '常用',
         title: classified.title,
         desc: classified.desc,
         url: item.url,
-        color: catAccentMap.get(classified.cat) || '#475569',
+        color: catAccentMap.get(resolvedCat) || '#475569',
+        ...(item.folder ? { sourceFolder: item.folder } : {}),
+        ...(classified.isExpiredCandidate ? { expiredReason: classified.reason } : {}),
         starterRank: i + 1,
         addedFromChrome: true,
       });
@@ -2836,9 +2879,11 @@ async function importAllChromeBookmarks({ replaceExisting = false, silentIfEmpty
     }
 
     state.bookmarks = [...imported, ...baseList];
-    // Pick the most populated category so the page immediately feels alive
+    // Pick the most populated non-expired category so the page immediately feels alive
     const catCounts = {};
-    for (const b of state.bookmarks) catCounts[b.cat] = (catCounts[b.cat] || 0) + 1;
+    for (const b of state.bookmarks) {
+      if (b.cat !== EXPIRED_CATEGORY_ID) catCounts[b.cat] = (catCounts[b.cat] || 0) + 1;
+    }
     const topCat = Object.entries(catCounts).sort((a, b) => b[1] - a[1])[0]?.[0];
     if (topCat) {
       state.prefs.activeCat = topCat;
@@ -2852,7 +2897,13 @@ async function importAllChromeBookmarks({ replaceExisting = false, silentIfEmpty
     renderSubBar();
     renderFrequent();
     renderMainGrid();
-    showToast(`已自动导入并分类你的 ${imported.length} 个 Chrome 书签`, 3400);
+    const extras = [];
+    if (dupRemoved.length > 0) extras.push(`已去重 ${dupRemoved.length} 条`);
+    if (expiredCount > 0) extras.push(`疑似过期 ${expiredCount} 条待处理`);
+    showToast(
+      `已自动导入并分类 ${imported.length} 个 Chrome 书签${extras.length ? `（${extras.join('，')}）` : ''}`,
+      3800,
+    );
 
     // Non-blocking background HSV color extraction from Chrome's local /_favicon/
     progressiveExtractColors(imported);
@@ -2861,6 +2912,167 @@ async function importAllChromeBookmarks({ replaceExisting = false, silentIfEmpty
     console.warn('[SmartBookmark] Chrome full import failed:', err);
     if (!silentIfEmpty) showToast('导入 Chrome 书签失败，请确认扩展权限已启用');
     return 0;
+  }
+}
+
+function reorganizeAllBookmarks() {
+  if (!state.bookmarks.length) {
+    showToast('当前暂无书签可整理');
+    return;
+  }
+  const clickCountOf = (id) => state.clicks[id]?.count || 0;
+  const { kept, removed } = dedupeBookmarkItems(state.bookmarks, {
+    getUrl: (b) => b.url,
+    getScore: (b) => {
+      let s = 0;
+      if (b.pinned) s += 10000;
+      s += clickCountOf(b.id) * 50;
+      if (b.catEdited) s += 300;
+      if (b.colorEdited) s += 80;
+      if (b.icon && !isFaviconProxyUrl(b.icon)) s += 40;
+      if (/^https:\/\//i.test(b.url || '')) s += 20;
+      if (!detectPossiblyExpiredBookmark(b.url, b.title, b.desc)) s += 30;
+      if (!/\/(index|default)\.(html?|php|aspx?)$/i.test(String(b.url || '').split('?')[0])) s += 8;
+      return s;
+    },
+    onDuplicate: (winner, loser) => {
+      const lc = state.clicks[loser.id];
+      if (lc?.count) {
+        const wc = state.clicks[winner.id] || { count: 0, lastAt: 0 };
+        state.clicks[winner.id] = {
+          count: (wc.count || 0) + lc.count,
+          lastAt: Math.max(wc.lastAt || 0, lc.lastAt || 0),
+        };
+        delete state.clicks[loser.id];
+      }
+      if (loser.pinned && !winner.pinned) {
+        winner.pinned = true;
+        winner.pinnedAt = loser.pinnedAt || Date.now();
+      }
+      if (!winner.sourceFolder && loser.sourceFolder) {
+        winner.sourceFolder = loser.sourceFolder;
+      }
+    },
+  });
+
+  const validCatIds = new Set(state.categories.map(c => c.id));
+  let recategorized = 0;
+  let expiredFlagged = 0;
+
+  for (const bm of kept) {
+    if (bm.isDemoStarter || bm.catEdited) continue;
+    const folderHint = bm.sourceFolder || '';
+    const next = classifyBookmarkLocal(bm.url, bm.title, '', [], folderHint);
+    const targetCat = validCatIds.has(next.cat) ? next.cat : 'other';
+    if (bm.cat !== targetCat || (targetCat === EXPIRED_CATEGORY_ID && bm.sub !== next.sub)) {
+      bm.cat = targetCat;
+      bm.sub = next.sub || bm.sub || '常用';
+      if (targetCat === EXPIRED_CATEGORY_ID) {
+        bm.expiredReason = next.reason;
+        bm.desc = next.desc || bm.desc;
+        expiredFlagged++;
+      } else {
+        delete bm.expiredReason;
+      }
+      recategorized++;
+    }
+  }
+
+  state.bookmarks = kept;
+  saveJSON(STORAGE_KEYS.CLICKS, state.clicks);
+  persistBookmarks();
+  renderCategoryBar(false);
+  renderSubBar();
+  renderFrequent();
+  renderMainGrid(false);
+
+  const summary = [];
+  if (removed.length > 0) summary.push(`剔除重复 ${removed.length} 条`);
+  if (recategorized > 0) summary.push(`重新归类 ${recategorized} 条`);
+  if (expiredFlagged > 0) summary.push(`移入疑似过期 ${expiredFlagged} 条`);
+  showToast(summary.length ? `整理完成：${summary.join(' · ')}` : '全部书签已去重且归类整齐', 3600);
+}
+
+let expiredScanAbort = false;
+let expiredScanRunning = false;
+
+async function scanExpiredBookmarks() {
+  const btn = document.getElementById('btn-scan-expired');
+  if (expiredScanRunning) {
+    expiredScanAbort = true;
+    if (btn) btn.textContent = '正在停止检测…';
+    return;
+  }
+  const candidates = state.bookmarks.filter(b => !b.isDemoStarter && b.cat !== EXPIRED_CATEGORY_ID && !b.catEdited);
+  if (!candidates.length) {
+    showToast('当前没有需要检测的书签');
+    return;
+  }
+
+  expiredScanRunning = true;
+  expiredScanAbort = false;
+  let checked = 0;
+  let foundExpired = 0;
+  const total = candidates.length;
+  const updateBtn = () => {
+    if (btn) btn.textContent = `停止检测 (${checked}/${total})`;
+  };
+  updateBtn();
+  showToast(`开始检测 ${total} 条书签连通性，仅标记疑似过期项供你处理…`, 3200);
+
+  try {
+    const batchSize = 6;
+    for (let i = 0; i < candidates.length; i += batchSize) {
+      if (expiredScanAbort) break;
+      const slice = candidates.slice(i, i + batchSize);
+      await Promise.all(slice.map(async (bm) => {
+        if (expiredScanAbort) return;
+        const staticHit = detectPossiblyExpiredBookmark(bm.url, bm.title, bm.desc);
+        if (staticHit) {
+          bm.cat = EXPIRED_CATEGORY_ID;
+          bm.sub = staticHit.sub;
+          bm.desc = staticHit.desc;
+          bm.expiredReason = staticHit.reason;
+          foundExpired++;
+          checked++;
+          updateBtn();
+          return;
+        }
+        const health = await probeBookmarkHealth(bm.url, 6500);
+        if (!expiredScanAbort && health.status === 'expired') {
+          bm.cat = EXPIRED_CATEGORY_ID;
+          bm.sub = health.sub || '疑似失效';
+          bm.desc = `疑似过期（${health.reason}）· 右键可删除或移回`;
+          bm.expiredReason = health.reason;
+          foundExpired++;
+        }
+        checked++;
+        updateBtn();
+      }));
+    }
+
+    if (foundExpired > 0) {
+      state.prefs.activeCat = EXPIRED_CATEGORY_ID;
+      state.activeSub = '全部';
+      saveJSON(STORAGE_KEYS.PREFS, state.prefs);
+      persistBookmarks();
+      renderCategoryBar(false);
+      renderSubBar();
+      renderFrequent();
+      renderMainGrid(false);
+    }
+    showToast(
+      expiredScanAbort
+        ? `已中止检测（已检 ${checked}/${total}，发现 ${foundExpired} 条疑似过期）`
+        : (foundExpired > 0
+          ? `检测完成：发现 ${foundExpired} 条疑似过期/失效，已归入「待清理 · 疑似过期」供你处理`
+          : `检测完成（${checked} 条）：未发现明显失效链接`),
+      4200,
+    );
+  } finally {
+    expiredScanRunning = false;
+    expiredScanAbort = false;
+    if (btn) btn.textContent = '检测失效 / 过期';
   }
 }
 
@@ -3368,6 +3580,12 @@ function bindGlobalEvents() {
   document.getElementById('btn-import-chrome-all')?.addEventListener('click', () => {
     importAllChromeBookmarks({ replaceExisting: true, silentIfEmpty: false });
   });
+  document.getElementById('btn-reorganize-bookmarks')?.addEventListener('click', () => {
+    reorganizeAllBookmarks();
+  });
+  document.getElementById('btn-scan-expired')?.addEventListener('click', () => {
+    scanExpiredBookmarks();
+  });
   document.getElementById('btn-sync-chrome-now')?.addEventListener('click', () => {
     syncNewChromeBookmarks(true);
   });
@@ -3407,6 +3625,7 @@ function bindGlobalEvents() {
     const safePrefs = { ...state.prefs, llmApiKey: '' };
     const dump = {
       exportedAt: new Date().toISOString(),
+      categories: state.categories.filter(c => !c.optional),
       prefs: safePrefs,
       clicks: state.clicks,
       bookmarks: state.bookmarks,
@@ -3425,6 +3644,10 @@ function bindGlobalEvents() {
     if (!file) return;
     try {
       const parsed = JSON.parse(await file.text());
+      if (Array.isArray(parsed.categories) && parsed.categories.length) {
+        state.categories = ensureCategoriesWithExpired(parsed.categories, state.categories);
+        saveJSON(STORAGE_KEYS.CATEGORIES_OVERRIDE, state.categories.filter(c => !c.optional));
+      }
       if (Array.isArray(parsed.bookmarks)) {
         state.bookmarks = parsed.bookmarks;
         persistBookmarks();
@@ -3444,6 +3667,9 @@ function bindGlobalEvents() {
       renderMainGrid();
       syncSettingsControls();
       showToast('备份已恢复');
+      // Hydrate missing icons/colors cleanly after importing a curated JSON without embedded data URLs
+      const needIcons = state.bookmarks.filter(b => !b.icon || isFaviconProxyUrl(b.icon));
+      if (needIcons.length) progressiveExtractColors(needIcons);
     } catch {
       showToast('备份 JSON 格式无效');
     }
@@ -3608,12 +3834,17 @@ function bindGlobalEvents() {
       const target = state.bookmarks.find(b => b.id === id);
       if (target) {
         const colorChanged = color.toUpperCase() !== (target.color || '').toUpperCase();
+        const catChanged = cat !== target.cat;
         Object.assign(target, { title, desc, url, cat, sub, color });
         if (iconVal) {
           target.icon = iconVal;
           target.iconIsCustomSvg = iconVal.startsWith('data:image/svg');
         }
         if (colorChanged) target.colorEdited = true;
+        if (catChanged) {
+          target.catEdited = true;
+          if (cat !== EXPIRED_CATEGORY_ID) delete target.expiredReason;
+        }
       }
       showToast(`已更新「${title}」`);
     } else {
@@ -3747,7 +3978,8 @@ async function boot() {
     ]);
     if (!resp.ok) throw new Error(`Failed to load bookmarks.json: ${resp.status}`);
     const bundled = await resp.json();
-    state.categories = bundled.categories;
+    const savedCats = loadJSON(STORAGE_KEYS.CATEGORIES_OVERRIDE, null);
+    state.categories = ensureCategoriesWithExpired(savedCats, bundled.categories);
     const savedOverride = loadJSON(STORAGE_KEYS.BOOKMARKS_OVERRIDE, null);
     let didIconMigration = false;
     if (Array.isArray(savedOverride) && savedOverride.length) {
