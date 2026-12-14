@@ -3003,7 +3003,7 @@ async function scanExpiredBookmarks() {
     if (btn) btn.textContent = '正在停止检测…';
     return;
   }
-  const candidates = state.bookmarks.filter(b => !b.isDemoStarter && b.cat !== EXPIRED_CATEGORY_ID && !b.catEdited);
+  const candidates = state.bookmarks.filter(b => !b.isDemoStarter && b.cat !== EXPIRED_CATEGORY_ID);
   if (!candidates.length) {
     showToast('当前没有需要检测的书签');
     return;
